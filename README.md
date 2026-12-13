@@ -68,7 +68,8 @@ cargo run -- parse "(a|ab)(b|ε)" "ab" --parser all
 | [docs/TRANSLATE.md](docs/TRANSLATE.md) | pattern string → `ExtPat` → `Regex`, what the frontend accepts, how anchors are rejected |
 | [docs/PARSERS.md](docs/PARSERS.md) | the five `--parser` values, one call each, with pointers into the parser source |
 | [docs/DATASET.md](docs/DATASET.md) | the real-world regex corpus: sources, preparation pipeline, output format, and safety guards |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | Criterion benchmarks: `bench_match`, `bench_parse`, `bench_dataset` |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | the six `cargo bench` targets, what each measures, and their CSV output under `reports/benches/` |
+| [docs/QUICK.md](docs/QUICK.md) | the commands behind the thesis results: dataset preparation, demos, benchmarks |
 | [docs/TESTING.md](docs/TESTING.md) | test layout and `cargo test` invocations |
 
 ---

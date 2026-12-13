@@ -43,7 +43,7 @@
 //! strictly sequential). Each worker's byte counters are `static`
 //! state scoped to its own process, so concurrency never contaminates
 //! them -- but unlike byte counts, wall-clock *is* affected by CPU
-//! contention between sibling processes, so `helper/quick.md` pins
+//! contention between sibling processes, so `docs/QUICK.md` pins
 //! `BENCH_MEM_WORKERS=1` to keep timing figures free of cross-process
 //! noise, accepting a slower run in exchange. "Heap", specifically, for
 //! the byte counts: the counting allocator hooks `GlobalAlloc`, which
@@ -189,7 +189,7 @@ fn run_label_suffix() -> String {
 /// `BENCH_MEM_WORKERS` to pin it (e.g. to `1` for strictly sequential,
 /// uncontended timing; see the module doc for why that is this
 /// repository's own convention everywhere this binary is actually
-/// invoked, in `helper/quick.md`).
+/// invoked, in `docs/QUICK.md`).
 ///
 /// Named `BENCH_MEM_WORKERS` rather than something timing-neutral for
 /// continuity with this binary's predecessor, `bench_corpus_memory`,
