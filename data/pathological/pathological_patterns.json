@@ -1,0 +1,1869 @@
+{
+  "meta": {
+    "purpose": "Stress-test patterns for the derivative-based matcher (Brzozowski/Antimirov, deriv_std/pderiv engines). 'Pathological' here means derivative-state explosion or polynomial/compile blow-up under this engine family, not backtracking blowup -- catastrophic backtracking does not apply.",
+    "engine_notes": "All patterns verified against the real src/frontend/{parse,translate,alphabet}.rs on the benches branch: anchors, \\b/\\B, backreferences, lookaround and POSIX classes all hard-reject at parse/translate time, so none appear below. Every pattern is full-string-match only.",
+    "max_bound": 1000,
+    "max_bound_policy": "Kept as-is -- this is a frontend input-validation cap (translate() hard-errors above it), not an engine limit worth loosening. Raising it would only test parse-time allocation, not matcher behavior. Compile/translate blow-up (categories C/D/J) is stressed instead by NESTING bounded repeats so the unrolled tree size multiplies while every individual bound stays <= 1000 (see E40's notes for a concrete worked example)."
+  },
+  "macros": {
+    "{N}": "input-length sweep parameter; a harness substitutes one value from the row's (or category's) suggested_n per run",
+    "{P}": "pattern-size parameter for J/K rows; expand via each row's `generator` before parsing -- not a numeric substitution into existing regex text",
+    "WORD_i": "deterministic word generator for {P}-rows: word i is `f'w{i:06d}'` (e.g. w000001, w000002, ...)"
+  },
+  "categories": {
+    "A": {
+      "name": "Nested quantifiers",
+      "mechanism": "Quantified group inside another quantifier (+, *, {1,})",
+      "stress_axis": "derivative-state explosion",
+      "suggested_n": [
+        10,
+        20,
+        30,
+        1000,
+        10000
+      ],
+      "suggested_n_notes": "calibrated against (a+)+/(a|aa)+: deriv_std_rec/loop already crash or time out by n=25-30 (confirmed exponential, e.g. (a+)+ roughly doubles cost every +5n); deriv_bc stays alive into the low tens of thousands before it too times out; pderiv_bc/pderiv_std stay cheap (sub-second) through n=100000 and are only pushed that far by an explicit override, not this routine default"
+    },
+    "B": {
+      "name": "Overlapping alternation",
+      "mechanism": "Alternatives matching the same prefix under a quantifier",
+      "stress_axis": "derivative-state explosion",
+      "suggested_n": [
+        10,
+        20,
+        30,
+        1000,
+        10000
+      ],
+      "suggested_n_notes": "same calibration and shape as A -- (a|aa)+'s deriv_std_rec/loop crash by n=30-40, slightly later than A's nested-quantifier family but the same order of magnitude"
+    },
+    "C": {
+      "name": "Bounded rep over star",
+      "mechanism": "{m,n} wrapping a */+ body; unrolled at translate time",
+      "stress_axis": "compile blow-up (unrolled) + polynomial match",
+      "suggested_n": [
+        10,
+        50,
+        200,
+        1000
+      ],
+      "suggested_n_notes": "calibrated against (.*a){1,10}: the {1,10} unrolling plus .*'s own branching makes this expensive for every parser, not just deriv_std -- deriv_bc/pderiv_std already take ~0.7-0.9s at n=100 and ~7-10s at n=1000, and time out well before n=5000 even for the surviving parsers, so this category's own useful ceiling is far lower than the others; going past n=1000 in a routine run buys no signal, only timeouts"
+    },
+    "D": {
+      "name": "Anchored-failure style",
+      "mechanism": "Must fully consume input; near-miss tail forces full enumeration",
+      "stress_axis": "compile blow-up (unrolled) + derivative-state explosion",
+      "suggested_n": [
+        10,
+        20,
+        30,
+        50,
+        75
+      ],
+      "suggested_n_notes": "rows carry their own unrolled quantifier bound as {N} now (see pathological.rs's pattern_template substitution), not a fixed 20 -- so n actually controls the compile-time blow-up here, not just the input length. Calibrated against the 4 rows: growth is a milder exponential than A/B (each +5n roughly 2-10x, not consistently doubling), with (a*){N}a{N} the fastest to fail (already crashing by n=50) and (a?){N}a{N}/(a+){N}a{N} still measurable in the hundreds of ms at n=50"
+    },
+    "E": {
+      "name": "Prefix-overlap alternation",
+      "mechanism": "One alternative is a strict prefix of another",
+      "stress_axis": "derivative-state explosion",
+      "suggested_n": [
+        10,
+        100,
+        1000,
+        5000,
+        50000
+      ],
+      "suggested_n_notes": "calibrated against (ab|a)+: deriv_std_rec/loop are still fine (if already seconds-slow) at n=1000, then gone by n=5000; deriv_bc/pderiv_bc/pderiv_std stay well under a second through n=50000. P60/P61 are this category's own paper-scale outliers (see their row notes) and are swept at the millions scale through an explicit PATHO_ROW_ID/PATHO_N override, not through this routine default"
+    },
+    "F": {
+      "name": "Alternation-star + literal",
+      "mechanism": "(alt)* or (alt)+ then a literal that fails late",
+      "stress_axis": "polynomial (simple alt) or derivative-state explosion (nested)",
+      "suggested_n": [
+        10,
+        100,
+        1000,
+        10000,
+        50000
+      ],
+      "suggested_n_notes": "calibrated against (a|b)*c: deriv_std_rec/loop measurable through n=1000 (seconds-scale) then gone by n=5000; deriv_bc measurable through n=10000 (several seconds) then gone by n=50000; pderiv_bc/pderiv_std stay well under a second throughout"
+    },
+    "H": {
+      "name": "Many adjacent stars/groups",
+      "mechanism": "Product of .+, .*, \\w+ etc. in sequence",
+      "stress_axis": "polynomial O(N^k), k = number of stars",
+      "suggested_n": [
+        10,
+        50,
+        200,
+        1000
+      ],
+      "suggested_n_notes": "calibrated against 10 sequential (.+) groups: like C, the product-of-stars mechanism is expensive for every parser, not just deriv_std -- even pderiv_std takes ~0.4-0.6s at n=100 and ~6s at n=1000, and times out well before n=5000, so this category shares C's lower ceiling"
+    },
+    "I": {
+      "name": "Trivial pattern, large input",
+      "mechanism": "Simple pattern on a very long input",
+      "stress_axis": "linear throughput / constant-factor",
+      "suggested_n": [
+        100000,
+        1000000,
+        10000000
+      ]
+    },
+    "J": {
+      "name": "Large pattern, trivial input",
+      "mechanism": "Thousands of literals/groups; short input",
+      "stress_axis": "compile blow-up (pattern size)",
+      "suggested_p": [
+        100,
+        500
+      ],
+      "suggested_p_notes": "Lowered from [100,1000,10000,100000]: a real full-category run (bench_pathological_translate PX1) showed p=10000 and p=100000 reject at translation for every J row (core_regex_tagged's 20,000-node cap), so those two points contributed zero measured comparisons -- pure wasted wall-clock, not a stress result. Further lowered from [100,500,1000,2000]: at p=1000/2000, E36, E38 (p=2000 only), and E39 exceed the translation cap identically for every parser -- a controlled, parser-independent rejection before any parser-specific code runs, so those entries contributed no parser-comparison signal to the routine timing sweep (bench_pathological P1) either. E37 keeps its own suggested_p override at the full [100,500,1000,2000] range, since it translates cleanly throughout and is used as the representative encode/derive/decode sweep."
+    },
+    "K": {
+      "name": "Large pattern, large input",
+      "mechanism": "Both axes simultaneously",
+      "stress_axis": "compile + match blow-up",
+      "suggested_p": [
+        300
+      ],
+      "suggested_n": [
+        500,
+        1000,
+        5000,
+        10000,
+        50000
+      ],
+      "suggested_p_notes": "Lowered from [1000]: a real full-category run showed exactly half of K's routine entries (20 of 40, uniform across all 5 parsers and every n) fail at translation, not at parsing -- all from one row, E52, which layered a bounded repetition {2,5} on top of the same word-alternation generator as E41, multiplying the alternation tree up to 5x; it already exceeded the cap at p=300 while the unbounded E41/E42/E43 translate cleanly. E52 has been removed from the routine set rather than kept at a p where it never contributes a parser-comparison point (it was a controlled, parser-independent rejection, identical across all five parsers). 300 keeps comfortable margin under the cap for the remaining three rows."
+    },
+    "L": {
+      "name": "Trivial pattern, trivial input",
+      "mechanism": "Baseline/sanity-check -- completes the I/J/K/L pattern-size x input-size matrix",
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "suggested_n": [
+        10,
+        100,
+        1000
+      ]
+    }
+  },
+  "pathological_patterns": [
+    {
+      "id": "P01",
+      "category": "A",
+      "regex": "(a+)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "nested plus"
+    },
+    {
+      "id": "P02",
+      "category": "A",
+      "regex": "(a*)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "nested star"
+    },
+    {
+      "id": "P03",
+      "category": "A",
+      "regex": "(a+)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P04",
+      "category": "A",
+      "regex": "(a*)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P05",
+      "category": "A",
+      "regex": "((a+)+)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "triple nest"
+    },
+    {
+      "id": "P06",
+      "category": "A",
+      "regex": "((a*)*)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P07",
+      "category": "A",
+      "regex": "(a{1,})*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "unbounded inside star"
+    },
+    {
+      "id": "P08",
+      "category": "A",
+      "regex": "(a+){1,}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P09",
+      "category": "B",
+      "regex": "(a|aa)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "overlapping alt"
+    },
+    {
+      "id": "P10",
+      "category": "B",
+      "regex": "(a|aa)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P11",
+      "category": "B",
+      "regex": "(a|a?)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P12",
+      "category": "B",
+      "regex": "(a|aa|aaa)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P13",
+      "category": "B",
+      "regex": "(a|a+)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P14",
+      "category": "B",
+      "regex": "(a|a*)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P15",
+      "category": "B",
+      "regex": "(a|aa?)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P16",
+      "category": "E",
+      "regex": "(ab|a)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "prefix overlap"
+    },
+    {
+      "id": "P17",
+      "category": "E",
+      "regex": "(ab|a)*",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P18",
+      "category": "E",
+      "regex": "(a|ab)*",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P19",
+      "category": "E",
+      "regex": "(ab|ba)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P20",
+      "category": "E",
+      "regex": "(a|b|ab)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P21",
+      "category": "E",
+      "regex": "(a|ab|abc|abcd)+",
+      "match_input": {
+        "repeat": "abcd",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "abcd",
+        "count": "{N}",
+        "suffix": "e"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P60",
+      "category": "E",
+      "regex": "(a|b|ab)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "literal reproduction of FLOPS14 Fig. 7(a) (paper notation (a+b+ab)*, union-+, = (a|b|ab)* here) -- the paper sweeps 1-10 million 'a's; this row's own default sweep stays small like its category siblings so routine/unscoped runs aren't slowed by it, so for the real comparison override explicitly, e.g.: PATHO_ROW_ID=P60 PATHO_N=1000000,5000000,10000000 BENCH_ENTRY_TIMEOUT_MS=120000 BENCH_RUN_LABEL=FIG7A cargo bench --bench bench_pathological"
+    },
+    {
+      "id": "P61",
+      "category": "E",
+      "regex": "(a|b|ab)*",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "literal reproduction of FLOPS14 Fig. 7(b) -- P20 is the same pattern family but with + (one-or-more) and no dedicated large-N sweep; this row uses * (Kleene star, matching the paper's own notation exactly) and exists specifically for paper-scale comparison. The paper sweeps 0.5-5 million 'ab's; override explicitly for the real comparison, e.g.: PATHO_ROW_ID=P61 PATHO_N=500000,2500000,5000000 BENCH_ENTRY_TIMEOUT_MS=120000 BENCH_RUN_LABEL=FIG7B cargo bench --bench bench_pathological"
+    },
+    {
+      "id": "P22",
+      "category": "C",
+      "regex": "(.*a){1,10}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "polynomial (unrolled)",
+      "notes": "poly via unrolled {1,10}"
+    },
+    {
+      "id": "P23",
+      "category": "C",
+      "regex": "(.*x){1,10}",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "stress_axis": "polynomial (unrolled)"
+    },
+    {
+      "id": "P24",
+      "category": "C",
+      "regex": "(.*x+){1,10}",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "stress_axis": "polynomial (unrolled)",
+      "notes": "FIXED vs proposal: the body's own star made (.*x*){1,10} equivalent to .* alone (one iteration's .* can already absorb the whole input, x* then matching empty), so nomatch_input -- ending in y, not x -- always matched too, regardless of count. Changed the body to x+ so every iteration must end in at least one literal x, which nomatch_input's trailing y genuinely cannot satisfy; match_input is unaffected."
+    },
+    {
+      "id": "P25",
+      "category": "F",
+      "regex": "(a|b)*c",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "d"
+      },
+      "stress_axis": "polynomial (simple alt) or derivative-state explosion (nested)",
+      "notes": "alt star then literal"
+    },
+    {
+      "id": "P26",
+      "category": "F",
+      "regex": "(a|b)+c",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "d"
+      },
+      "stress_axis": "polynomial (simple alt) or derivative-state explosion (nested)"
+    },
+    {
+      "id": "P27",
+      "category": "F",
+      "regex": "([ab]+)*c",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "d"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P28",
+      "category": "F",
+      "regex": "([ab]*)*c",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "d"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P29",
+      "category": "H",
+      "regex": "(.+)(.+)(.+)(.+)(.+)(.+)(.+)(.+)(.+)(.+)",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": 9
+      },
+      "stress_axis": "polynomial (product of stars)",
+      "notes": "N must be >= 10 (one char per group). A 'b'-suffixed input of length N+1 is NOT a non-match: . matches any single character including 'b', and the 10 groups have no upper bound, so any input of length >= 10 matches regardless of content or trailing suffix (confirmed by demo_parser_agreement_pathological: all 5 parsers correctly return true, the old suffix-based nomatch_input was mislabeled). The only genuine non-match is fewer than 10 characters total, fixed below the N sweep rather than scaled with it."
+    },
+    {
+      "id": "P30",
+      "category": "H",
+      "regex": "(\\w+)(\\w+)(\\w+)(\\w+)(\\w+)(\\w+)(\\w+)(\\w+)(\\w+)(\\w+)",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "polynomial (product of stars)",
+      "notes": "N must be >= 10"
+    },
+    {
+      "id": "P31",
+      "category": "H",
+      "regex": "(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "stress_axis": "polynomial (product of stars)",
+      "notes": "No nomatch_input: every (.*) group can be empty, so this pattern accepts every string including the empty one -- there is no non-match input at any length. The old 'b'-suffixed nomatch_input was mislabeled for the same reason as P29's (confirmed by demo_parser_agreement_pathological: all 5 parsers correctly return true for it)."
+    },
+    {
+      "id": "P32",
+      "category": "A",
+      "regex": "(\\d+)*",
+      "match_input": {
+        "repeat": "1",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "1",
+        "count": "{N}",
+        "suffix": "x"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P33",
+      "category": "B",
+      "regex": "(\\d|\\d\\d)+",
+      "match_input": {
+        "repeat": "1",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "1",
+        "count": "{N}",
+        "suffix": "x"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P34",
+      "category": "B",
+      "regex": "([a-zA-Z]+)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "1"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P35",
+      "category": "F",
+      "regex": "(\\w|\\w\\w)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P36",
+      "category": "A",
+      "regex": "(x+x+)+y",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P37",
+      "category": "A",
+      "regex": "(x+x+)*",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P38",
+      "category": "A",
+      "regex": "(x+)+(x+)+y",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P39",
+      "category": "B",
+      "regex": "(x|xx)+y",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P40",
+      "category": "B",
+      "regex": "(x|xx)*y",
+      "match_input": {
+        "repeat": "x",
+        "count": "{N}",
+        "suffix": "y"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": "{N}"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P41",
+      "category": "C",
+      "regex": "(x?){20}y",
+      "match_input": {
+        "repeat": "x",
+        "count": 20,
+        "suffix": "y"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": 20
+      },
+      "stress_axis": "compile blow-up (unrolled)",
+      "notes": "FIXED vs proposal: match/nomatch were swapped (pattern needs a trailing y); count capped at 20 (the unrolled bound)"
+    },
+    {
+      "id": "P42",
+      "category": "C",
+      "regex": "(x{1,}){20}y",
+      "match_input": {
+        "repeat": "x",
+        "count": 20,
+        "suffix": "y"
+      },
+      "nomatch_input": {
+        "repeat": "x",
+        "count": 20
+      },
+      "stress_axis": "compile + derivative blow-up",
+      "notes": "FIXED vs proposal: same match/nomatch swap as P41"
+    },
+    {
+      "id": "P43",
+      "category": "D",
+      "pattern_template": "(a?){{N}}a{{N}}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}*2"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}-1"
+      },
+      "stress_axis": "compile blow-up (unrolled)",
+      "notes": "the valid match range for (a?){N}a{N} is [N, 2N] (leading groups consume 0..N of their own, tail needs exactly N more); a^(2N) sits at the top of that range, a^(N-1) sits just below the floor, both scaling with N instead of being pinned to the original N=20 case's 40/19"
+    },
+    {
+      "id": "P44",
+      "category": "D",
+      "pattern_template": "(a*){{N}}a{{N}}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}*2"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}-1"
+      },
+      "stress_axis": "compile + derivative blow-up",
+      "notes": "valid match range for (a*){N}a{N} is [N, inf) (each leading group is unbounded, not just 0/1); a^(2N) is a representative match well inside that range, a^(N-1) sits just below the tail's own floor of N"
+    },
+    {
+      "id": "P45",
+      "category": "D",
+      "pattern_template": "(a+){{N}}a{{N}}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}*2"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}*2-1"
+      },
+      "stress_axis": "compile + derivative blow-up",
+      "notes": "valid match range for (a+){N}a{N} is [2N, inf) (each leading group must consume >=1); a^(2N) sits exactly at the floor, a^(2N-1) is the tightest possible near-miss"
+    },
+    {
+      "id": "P46",
+      "category": "A",
+      "regex": "((a){20})+",
+      "match_input": {
+        "repeat": "aaaaaaaaaaaaaaaaaaaa",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "match_input repeats a 20-a block N times (always a multiple of 20) -- plain N a's was only a real match when N happened to be divisible by 20, failing at N=50 in category A's own default sweep"
+    },
+    {
+      "id": "P47",
+      "category": "F",
+      "regex": "(a|b){1,}c{0,}",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "d"
+      },
+      "stress_axis": "polynomial (simple alt) or derivative-state explosion (nested)"
+    },
+    {
+      "id": "P48",
+      "category": "B",
+      "regex": "(a|b|ab|ba|aab|aba|baa)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P49",
+      "category": "A",
+      "regex": "(a+?)+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "lazy marker discarded by the parser; identical pattern to P01"
+    },
+    {
+      "id": "P50",
+      "category": "A",
+      "regex": "(a*?)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "lazy marker discarded; identical pattern to P02"
+    },
+    {
+      "id": "P51",
+      "category": "H",
+      "regex": "(\\w+\\s{0,1})*",
+      "match_input": {
+        "repeat": "ab ",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab ",
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "email/log-line style"
+    },
+    {
+      "id": "P52",
+      "category": "C",
+      "regex": "(.{0,5}a){1,10}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "polynomial (unrolled)",
+      "suggested_n": [10, 30, 50, 60],
+      "notes": "FIXED vs proposal: unlike this category's other rows, the body's filler is bounded (.{0,5}), not .*, so each of the {1,10} iterations covers at most 6 characters -- a hard cap of 60 for any matching input. Category C's blanket n sweep (up to 1000) made match_input unmatchable past that cap, so this row overrides suggested_n to stay within it; nomatch_input (ending in b, which no iteration's trailing a can satisfy) was never affected."
+    },
+    {
+      "id": "P53",
+      "category": "C",
+      "regex": "([a-z]{1,3}){1,10}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "1"
+      },
+      "stress_axis": "polynomial (unrolled)",
+      "suggested_n": [10, 20, 25, 30],
+      "notes": "FIXED vs proposal: each of the {1,10} iterations covers at most 3 characters here, a hard cap of 30 for any matching input -- lower than P52's, since there is no filler at all. Overrides suggested_n for the same reason as P52's own note."
+    },
+    {
+      "id": "P54",
+      "category": "B",
+      "regex": "([^x]+)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "x"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "negated class in star"
+    },
+    {
+      "id": "P55",
+      "category": "B",
+      "regex": "([^x]*)*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "x"
+      },
+      "stress_axis": "derivative-state explosion"
+    },
+    {
+      "id": "P56",
+      "category": "F",
+      "regex": "(a|b)*c",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "d"
+      },
+      "stress_axis": "polynomial (simple alt) or derivative-state explosion (nested)",
+      "notes": "intentional duplicate of P25, used as a cross-run control"
+    },
+    {
+      "id": "P57",
+      "category": "D",
+      "pattern_template": "a{1,{N}}a{1,{N}}a{1,{N}}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}*3"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}*3+1"
+      },
+      "stress_axis": "derivative-state explosion (sequential same-char bound ambiguity)",
+      "notes": "three same-char bounded segments concatenated, not nested -- compile size stays modest relative to D's unrolling-driven siblings, but matching a run of 'a's genuinely stresses the matcher (confirmed empirically ~4x slower than the identical bound structure with distinct chars, a{1,N}b{1,N}c{1,N}, at the same total length, since every length has many ways to split across the three segments); a^(3N) sits at the top of the valid [3, 3N] range, a^(3N+1) just past it"
+    },
+    {
+      "id": "P58",
+      "category": "A",
+      "regex": "/(a+)+/i",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion (case-folding doubles the alphabet, compounding nested-quantifier blowup)",
+      "notes": "same base pattern as P01 (a+)+, wrapped in /i case-folding; confirmed strictly worse than P01 at matched N, not independent of it -- e.g. n=18: 1.52s case-folded vs 0.24s plain (~6x)"
+    },
+    {
+      "id": "P59",
+      "category": "B",
+      "regex": "(abcdefghij|abcdefghijk|abcdefghijkl)+",
+      "match_input": {
+        "repeat": "abcdefghij",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "abcdefghij",
+        "count": "{N}",
+        "suffix": "x"
+      },
+      "stress_axis": "derivative-state explosion (long shared prefix needs far more total length than a short one to show the same blowup)",
+      "notes": "contrasts with B's short 1-2 char overlaps (e.g. P16 (ab|a)+): confirmed this row stays fast up to n=25 (len 250, 0.034s) and only blows up past n=60 (len 600, 0.72s) -- a 10-12 char shared prefix has far fewer decision points per unit length, not immune to blowup, just needing much more length to accumulate it"
+    }
+  ],
+  "baseline_and_edge_patterns": [
+    {
+      "id": "E01",
+      "category": "L",
+      "regex": "a+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "b",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "baseline"
+    },
+    {
+      "id": "E02",
+      "category": "L",
+      "regex": "[a-z]+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "A",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E03",
+      "category": "L",
+      "regex": "\\d+",
+      "match_input": {
+        "repeat": "1",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E04",
+      "category": "L",
+      "regex": "\\w+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "!",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E05",
+      "category": "L",
+      "regex": ".*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "\u0001"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "dot-star: the swept alphabet (src/frontend/alphabet.rs) includes \\t\\n\\r, so a repeated printable/whitespace char is never a real non-match -- \\u0001 is outside it, same fix as E28's category-I sibling"
+    },
+    {
+      "id": "E06",
+      "category": "L",
+      "regex": "(abc)+",
+      "match_input": {
+        "repeat": "abc",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "abd",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E07",
+      "category": "L",
+      "regex": "foo",
+      "match_input": {
+        "literal": "foo"
+      },
+      "nomatch_input": {
+        "literal": "baz"
+      },
+      "stress_axis": "constant",
+      "notes": "tiny literal"
+    },
+    {
+      "id": "E08",
+      "category": "L",
+      "regex": "\\s+",
+      "match_input": {
+        "repeat": " ",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E09",
+      "category": "L",
+      "regex": "[0-9a-fA-F]+",
+      "match_input": {
+        "repeat": "deadbeef",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "xyz"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E10",
+      "category": "L",
+      "regex": "(?:abc)+",
+      "match_input": {
+        "repeat": "abc",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "abd",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "non-capturing equivalent of E06"
+    },
+    {
+      "id": "E11",
+      "category": "L",
+      "regex": "a*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "b",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E12",
+      "category": "L",
+      "regex": "a?",
+      "match_input": {
+        "literal": "a"
+      },
+      "nomatch_input": {
+        "literal": "b"
+      },
+      "stress_axis": "constant"
+    },
+    {
+      "id": "E13",
+      "category": "L",
+      "regex": "a{3}",
+      "match_input": {
+        "literal": "aaa"
+      },
+      "nomatch_input": {
+        "literal": "aa"
+      },
+      "stress_axis": "constant"
+    },
+    {
+      "id": "E14",
+      "category": "L",
+      "regex": "a{2,4}",
+      "match_input": {
+        "literal": "aaa"
+      },
+      "nomatch_input": {
+        "literal": "aaaaa"
+      },
+      "stress_axis": "constant"
+    },
+    {
+      "id": "E15",
+      "category": "L",
+      "regex": "a{2,}",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "a"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E16",
+      "category": "L",
+      "regex": "\\d{1,3}",
+      "match_input": {
+        "literal": "123"
+      },
+      "nomatch_input": {
+        "literal": "1234"
+      },
+      "stress_axis": "constant"
+    },
+    {
+      "id": "E17",
+      "category": "L",
+      "regex": "(?:ab|cd)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "c"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "disjoint alt is safe"
+    },
+    {
+      "id": "E18",
+      "category": "L",
+      "regex": "(?:[a-z][0-9])+",
+      "match_input": {
+        "repeat": "a1",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a1",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E19",
+      "category": "L",
+      "regex": "(?:ab|cd|ef|gh)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "4-way disjoint alt; cleaned up a stray token from the draft CSV"
+    },
+    {
+      "id": "E20",
+      "category": "L",
+      "regex": "",
+      "match_input": {
+        "literal": ""
+      },
+      "nomatch_input": {
+        "literal": "x"
+      },
+      "stress_axis": "constant",
+      "notes": "empty pattern parses as Eps"
+    },
+    {
+      "id": "E21",
+      "category": "L",
+      "regex": "ε",
+      "match_input": {
+        "literal": ""
+      },
+      "nomatch_input": {
+        "literal": "x"
+      },
+      "stress_axis": "constant",
+      "notes": "explicit Eps token (U+03B5)"
+    },
+    {
+      "id": "E22",
+      "category": "L",
+      "regex": "∅",
+      "match_input": null,
+      "nomatch_input": {
+        "literal": "x"
+      },
+      "stress_axis": "constant",
+      "notes": "explicit Phi token (U+2205); never matches, so no match_input"
+    },
+    {
+      "id": "E23",
+      "category": "L",
+      "regex": "[ -~]+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "\u0000"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "printable ASCII 0x20-0x7E"
+    },
+    {
+      "id": "E24",
+      "category": "L",
+      "regex": "[^\\n]+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "a\nb"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "negated newline"
+    },
+    {
+      "id": "E25",
+      "category": "L",
+      "regex": "[\\t\\n\\r ]+",
+      "match_input": {
+        "repeat": "\t\n\r ",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "a"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "whitespace class"
+    },
+    {
+      "id": "E26",
+      "category": "I",
+      "regex": "a+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "huge input, trivial pattern",
+      "notes": "N = 10^6..10^8"
+    },
+    {
+      "id": "E27",
+      "category": "I",
+      "regex": "[ab]*",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "abc"
+      },
+      "stress_axis": "huge input, trivial pattern"
+    },
+    {
+      "id": "E28",
+      "category": "I",
+      "regex": ".*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "\u0001"
+      },
+      "stress_axis": "huge input, trivial pattern",
+      "notes": "FIXED: proposal's nomatch \"\" also matches .* (star matches empty); any ASCII control char outside the 98-char alphabet (tab/\\n/\\r excepted) is a real nomatch"
+    },
+    {
+      "id": "E29",
+      "category": "I",
+      "regex": "a*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "b",
+        "count": "{N}"
+      },
+      "stress_axis": "huge input, trivial pattern"
+    },
+    {
+      "id": "E30",
+      "category": "I",
+      "regex": "[^!]*",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "huge input, trivial pattern"
+    },
+    {
+      "id": "E31",
+      "category": "I",
+      "regex": "\\w+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "!",
+        "count": "{N}"
+      },
+      "stress_axis": "huge input, trivial pattern",
+      "notes": "FIXED: proposal's nomatch was '1'*N, but \\w includes digits so that still matches; '!' does not"
+    },
+    {
+      "id": "E32",
+      "category": "I",
+      "regex": "a{1000}",
+      "match_input": {
+        "repeat": "a",
+        "count": 1000
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": 999
+      },
+      "stress_axis": "fixed large count",
+      "notes": "MAX_BOUND edge"
+    },
+    {
+      "id": "E33",
+      "category": "I",
+      "regex": "a{1,1000}",
+      "match_input": {
+        "repeat": "a",
+        "count": 1000
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": 1001
+      },
+      "stress_axis": "bounded, large",
+      "notes": "MAX_BOUND edge"
+    },
+    {
+      "id": "E34",
+      "category": "I",
+      "regex": "(?:ab)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "a"
+      },
+      "stress_axis": "huge input, trivial pattern"
+    },
+    {
+      "id": "E35",
+      "category": "I",
+      "regex": "\\d{1,10}",
+      "match_input": {
+        "literal": "1234567890"
+      },
+      "nomatch_input": {
+        "literal": "12345678901"
+      },
+      "stress_axis": "bounded",
+      "notes": "constant upper bound"
+    },
+    {
+      "id": "E44",
+      "category": "L",
+      "regex": "a*?",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "b",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "lazy marker discarded -> identical pattern to E11"
+    },
+    {
+      "id": "E45",
+      "category": "L",
+      "regex": "(a*)*?",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "derivative-state explosion",
+      "notes": "lazy marker on outer * discarded -> identical pattern to P02"
+    },
+    {
+      "id": "E46",
+      "category": "L",
+      "regex": "\\D+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "1",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E47",
+      "category": "L",
+      "regex": "\\W+",
+      "match_input": {
+        "repeat": "!",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E48",
+      "category": "L",
+      "regex": "\\S+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": " ",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E49",
+      "category": "L",
+      "regex": "[^a]+",
+      "match_input": {
+        "repeat": "b",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup"
+    },
+    {
+      "id": "E50",
+      "category": "L",
+      "regex": "\\x41+",
+      "match_input": {
+        "repeat": "A",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "B",
+        "count": "{N}"
+      },
+      "stress_axis": "linear throughput -- sanity/warmup",
+      "notes": "hex escape"
+    },
+    {
+      "id": "E51",
+      "category": "L",
+      "regex": "x",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "literal": "x"
+      },
+      "stress_axis": "constant",
+      "notes": "match_input mismatches on the first char (not a real match -- bench_stack_depth sweeps match_input regardless), so the regex never grows past a tiny fixed residual as N grows -- a state-blowup-free control used to isolate deriv_std_rec's native recursion depth from derivative-size blowup, not a stress case itself"
+    }
+  ],
+  "generated_patterns": [
+    {
+      "id": "E36",
+      "category": "J",
+      "pattern_template": "(?:{WORDS})+",
+      "generator": {
+        "kind": "word_alternation",
+        "word_fn": "w%06d",
+        "p_values": [
+          100,
+          1000,
+          10000,
+          100000
+        ]
+      },
+      "match_input": {
+        "repeat_word": 1,
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat_word": 1,
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "compile blow-up (large pat)",
+      "notes": "sweep P with N held small (e.g. 10); see E41 for the same generator with N swept instead"
+    },
+    {
+      "id": "E37",
+      "category": "J",
+      "suggested_p": [100, 500, 1000, 2000],
+      "pattern_template": "(?:{WORDS})",
+      "generator": {
+        "kind": "fixed_width_trie",
+        "width": 4,
+        "alphabet": "abcdefghijklmnopqrstuvwxyz",
+        "p_values": [
+          4096
+        ]
+      },
+      "match_input": {
+        "literal": "aaaa"
+      },
+      "nomatch_input": {
+        "literal": "zzzz"
+      },
+      "stress_axis": "compile blow-up (large pat)",
+      "notes": "trie of the first 4096 (of 26^4) 4-letter words in lexicographic order; 'zzzz' is provably outside that prefix so it's a safe nomatch at P=4096 -- re-check if P is changed"
+    },
+    {
+      "id": "E38",
+      "category": "J",
+      "pattern_template": "(?:{WORDS})",
+      "generator": {
+        "kind": "word_alternation",
+        "word_fn": "w%06d",
+        "p_values": [
+          100,
+          1000,
+          10000,
+          100000
+        ]
+      },
+      "match_input": {
+        "repeat_word": 1,
+        "count": 1
+      },
+      "nomatch_input": {
+        "repeat_word": 1,
+        "count": 1,
+        "and_word": 2
+      },
+      "stress_axis": "compile blow-up (large pat)",
+      "notes": "single occurrence, no quantifier -- pure parse/translate-size stress, no match-time stress; nomatch is word1 concatenated with word2"
+    },
+    {
+      "id": "E39",
+      "category": "J",
+      "pattern_template": "{P_GROUPS_OF_A}",
+      "generator": {
+        "kind": "sequential_groups",
+        "body": "(a)",
+        "p_values": [
+          100,
+          1000,
+          5000
+        ]
+      },
+      "match_input": {
+        "repeat": "a",
+        "count": "{P}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{P}-1"
+      },
+      "stress_axis": "compile blow-up (large pat)",
+      "notes": "P capture groups each matching literal 'a'"
+    },
+    {
+      "id": "E40",
+      "category": "J",
+      "regex": "(?:a{1,10}){1,100}",
+      "match_input": {
+        "repeat": "a",
+        "count": 1000
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": 1001
+      },
+      "stress_axis": "compile blow-up (unrolled)",
+      "notes": "nested bounded repeat; each bound stays <= MAX_BOUND individually but translate's repeat_exact/optional_extra clone the inner ~10-node tree up to 100x, so the unrolled tree is ~1000 nodes -- multiplicative, not additive"
+    },
+    {
+      "id": "E41",
+      "category": "K",
+      "pattern_template": "(?:{WORDS})+",
+      "generator": {
+        "kind": "word_alternation",
+        "word_fn": "w%06d",
+        "p_values": [
+          1000
+        ]
+      },
+      "match_input": {
+        "repeat_word": 1,
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat_word": 1,
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "large pattern + large input",
+      "notes": "same generator as E36, but P held large/fixed and N swept -- both axes covered across the E36/E41 pair"
+    },
+    {
+      "id": "E42",
+      "category": "K",
+      "regex": "(?:a{100})+",
+      "match_input": {
+        "repeat": "a",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "a",
+        "count": "{N}",
+        "suffix": "b"
+      },
+      "stress_axis": "large pattern + large input",
+      "notes": null
+    },
+    {
+      "id": "E43",
+      "category": "K",
+      "regex": "(?:ab|cd|ef|gh)+",
+      "match_input": {
+        "repeat": "ab",
+        "count": "{N}"
+      },
+      "nomatch_input": {
+        "repeat": "ab",
+        "count": "{N}",
+        "suffix": "!"
+      },
+      "stress_axis": "large pattern + large input",
+      "notes": "disjoint alternatives, so this is actually safe at both axes -- useful as a K-category control alongside E36/E41"
+    }
+  ]
+}

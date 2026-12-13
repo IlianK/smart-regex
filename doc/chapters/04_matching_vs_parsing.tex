@@ -1,0 +1,359 @@
+\chapter{Matching and Parsing}
+\label{sec:matching-vs-parsing}
+
+Chapter~\ref{sec:derivatives} showed how 
+derivative- and partial-derivative-based algorithms 
+can be used to decide whether $w \in L(r)$.
+These matchers only return match or no match. 
+This chapter shows what parsing requires beyond that decision, 
+namely the evidence for a match, 
+which \emph{parse trees} record as structured witnesses.
+
+%
+%
+%
+
+\section{Matching: A Boolean Answer}
+\label{sec:matching-problem}
+
+Consider $r = (a+ab)(b+\varepsilon)$ and $w = \mathtt{ab}$. 
+The matcher can determine $w \in L(r)$ 
+using the algorithms shown in Chapter~\ref{sec:derivatives}. 
+There are, however, two ways in which $r$ can match $w$:
+\begin{equation}
+\begin{aligned}
+\underbrace{a}_{a+ab}\; \underbrace{b}_{b+\varepsilon}
+\quad&\text{and}\quad
+\underbrace{\mathtt{ab}}_{a+ab}\; \underbrace{\varepsilon}_{b+\varepsilon}
+\end{aligned}
+\label{eq:match-decompositions}
+\end{equation}
+
+Both choices establish the same membership result,
+but assign the input differently to the subexpressions of $r$.
+The Boolean result alone cannot distinguish these cases,
+so the matcher cannot reveal which decomposition was chosen.
+Parsing makes this additional structure explicit, 
+by showing which alternatives were chosen 
+and which parts of the input were consumed 
+by the corresponding subexpressions.
+
+%
+%
+%
+
+
+\section{Parsing: Parse Trees as Matching Evidence}
+\label{sec:parse-trees-as-evidence}
+
+\paragraph{Parse Tree.}
+A parse tree provides a structured witness
+for a successful match.
+Following \citet[Fig.~1]{sulzmannlu2014},
+regular expressions are viewed as \emph{types}
+and parse trees as their \emph{values}.
+The \emph{typing judgment} $\vdash v : r$
+states that $v$ is a valid parse tree for $r$,
+recording which alternatives were chosen
+and how the input was consumed during matching:
+\begin{equation}
+\label{eq:typing-rules}
+\begin{aligned}
+\begin{aligned}
+\vdash () : \varepsilon
+&
+\quad(\mathsf{T}_{\varepsilon})
+\\[1.0em]
+\dfrac{l \in \Sigma}{\vdash l : l}
+&
+\quad(\mathsf{T}_{\mathrm{lit}})
+\\[1.4em]
+\dfrac{\vdash v_1 : r_1 \qquad \vdash v_2 : r_2}
+      {\vdash (v_1,v_2) : r_1 r_2}
+&
+\quad(\mathsf{T}_{\mathrm{seq}})
+\end{aligned}
+\qquad\qquad
+\begin{aligned}
+\dfrac{\vdash v_1 : r_1}
+      {\vdash \mathit{Left}\ v_1 : r_1 + r_2}
+&
+\quad(\mathsf{T}_{+}^{L})
+\\[1.4em]
+\dfrac{\vdash v_2 : r_2}
+      {\vdash \mathit{Right}\ v_2 : r_1 + r_2}
+&
+\quad(\mathsf{T}_{+}^{R})
+\\[1.4em]
+\dfrac{}{\vdash [\,] : r^{*}}
+&
+\quad(\mathsf{T}_{*}^{0})
+\\[1.4em]
+\dfrac{\vdash v : r \qquad \vdash vs : r^{*}}
+      {\vdash (v:vs) : r^{*}}
+&
+\quad(\mathsf{T}_{*})
+\end{aligned}
+\end{aligned}
+\end{equation}
+
+Each constructor in the tree corresponds to a regular expression
+operator, preserving the choices made during matching.
+For the example above, the two decompositions therefore produce
+distinct parse trees, even though both establish the same membership result.
+
+%
+
+\paragraph{In Rust.}
+Figure~\ref{fig:parsetree-enum}
+shows the parse-tree type, with one variant for each constructor:
+\begin{figure}[H]
+\small
+\begin{verbatim}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParseTree {
+    Empty,                                 // ()
+    Char(char),                            // l
+    Pair(Box<ParseTree>, Box<ParseTree>),  // (v1, v2)
+    Left(Box<ParseTree>),                  // Left v
+    Right(Box<ParseTree>),                 // Right v
+    Star(Vec<ParseTree>),                  // [v1, ..., vn]
+}
+\end{verbatim}
+\caption{The parse tree type, representing the structure of a parse.}
+\label{fig:parsetree-enum}
+\end{figure}
+
+The definitions of Equation~\eqref{eq:typing-rules} translate directly to Rust, 
+except for the star case.
+$\mathsf{T}_{\varepsilon}$ corresponds to \texttt{Empty} for the empty parse, 
+$\mathsf{T}_{\mathrm{lit}}$ to \texttt{Char} for a literal,
+$\mathsf{T}_{\mathrm{seq}}$ to \texttt{Pair} for a concatenation of parse trees, and 
+$\mathsf{T}_{+}^{L}$ and $\mathsf{T}_{+}^{R}$ to \texttt{Left} and \texttt{Right}, 
+recording the chosen branch of an alternation. 
+Both star rules map to the single \texttt{Star(Vec<ParseTree>)}
+variant. The empty case is represented by \texttt{Star(vec![])},
+while the cons case is represented by a non-empty vector.
+The vector stores the parse trees of individual repetitions
+in their original order, directly representing the list structure.
+
+%
+
+\paragraph{Flattening.}
+The typing judgment establishes that a parse tree $v$ is valid for
+$r$, but does not explicitly state which word it represents.
+The \emph{flattening} function $|v|$, defined by \citep[Fig.~1]{sulzmannlu2014},
+maps each parse tree to the word represented by its structure:
+\begin{equation}
+\label{eq:flatten}
+\begin{aligned}
+\begin{aligned}
+\lvert ()\rvert
+  &= \varepsilon,
+\\
+\lvert l\rvert
+  &= l,
+\\
+\lvert [\,]\rvert
+  &= \varepsilon
+\end{aligned}
+\qquad\qquad
+\begin{aligned}
+\lvert (v_1,v_2)\rvert
+  &= \lvert v_1\rvert\lvert v_2\rvert,
+\\
+\lvert \mathit{Left}\ v\rvert
+  &= \lvert v\rvert,
+\\
+\lvert \mathit{Right}\ v\rvert
+  &= \lvert v\rvert,
+\\
+\lvert v:vs\rvert
+  &= \lvert v\rvert\lvert vs\rvert.
+\end{aligned}
+\end{aligned}
+\end{equation}
+
+The flattening function directly connects parse trees to $L(r)$,
+and thus validates that a parse tree witnesses membership in $L(r)$,
+serving as an correctness check:
+\begin{equation}\label{eq:mvp-5}
+L(r)
+=
+\{\,\lvert v\rvert \mid \vdash v : r\,\}.
+\end{equation}
+
+%
+
+\paragraph{In Rust.}
+Figure~\ref{fig:flatten-rust} 
+implements the flattening rules of Equation~\eqref{eq:flatten} 
+by recursively traversing the parse tree and concatenating its leaf characters.
+The function borrows the tree 
+so that its structure remains available for subsequent inspection and comparison.
+The \texttt{Pair} case concatenates the flattened results of both children. 
+The \texttt{Left} and \texttt{Right} variants 
+only record the chosen alternation branch, 
+so they delegate directly to their child. Similarly, 
+\texttt{Star} concatenates the flattened results of its repetitions 
+in their original order.
+\begin{figure}[H]
+\small
+\begin{verbatim}
+pub fn flatten(v: &ParseTree) -> String {
+    match v {
+        ParseTree::Empty        => String::new(),
+        ParseTree::Char(c)      => c.to_string(),
+        ParseTree::Pair(v1, v2) => format!("{}{}", flatten(v1), flatten(v2)),
+        ParseTree::Left(v)      => flatten(v),
+        ParseTree::Right(v)     => flatten(v),
+        ParseTree::Star(vs)     => vs.iter().map(flatten).collect(),
+    }
+}
+\end{verbatim}
+\caption{The \texttt{flatten} function extracts the matched word from a parse tree.}
+\label{fig:flatten-rust}
+\end{figure}
+
+%
+
+\clearpage
+\paragraph{Unambiguous example.}
+\label{par:unambigious-example}
+Consider $r = ab$ and $w = \mathtt{ab}$. 
+Since each subexpression is a literal, the rule $\mathsf{T}_{\mathrm{lit}}$ 
+gives each literal a unique witness.
+Then $\mathsf{T}_{\mathrm{seq}}$ requires the parse tree for $a$ 
+to be followed by the parse tree for $b$,
+combining them into a parse tree for $ab$:
+\begin{equation}\label{eq:mvp-6}
+\dfrac{a \in \Sigma}{\vdash a : a}\;(\mathsf{T}_{\mathrm{lit}})
+\qquad\qquad
+\dfrac{b \in \Sigma}{\vdash b : b}\;(\mathsf{T}_{\mathrm{lit}})
+\qquad\qquad
+\dfrac{
+  \vdash a : a \qquad \vdash b : b
+}{
+  \vdash (a,b) : ab
+}\;(\mathsf{T}_{\mathrm{seq}})
+\end{equation}
+
+The parse tree $v=(a,b)$ flattens to $\lvert (a,b)\rvert = \mathtt{ab}$.
+
+%
+
+\paragraph{Ambiguous Example.}
+\label{par:ambiguous-example}
+
+Recall $r = (a+ab)(b+\varepsilon)$ and $w = \mathtt{ab}$ 
+from Section~\ref{sec:matching-problem}. 
+The word admits two distinct decompositions, 
+corresponding to different parse trees.
+
+The first decomposition uses the right alternatives of both subexpressions:
+\[
+\begin{array}{c@{\qquad\qquad}c}
+\underbrace{
+\begin{gathered}
+\dfrac{a \in \Sigma}{\vdash a : a}
+\,(\mathsf{T}_{\mathrm{lit}})
+\qquad
+\dfrac{b \in \Sigma}{\vdash b : b}
+\,(\mathsf{T}_{\mathrm{lit}})
+\\[1em]
+\dfrac{\vdash a : a \quad \vdash b : b}
+      {\vdash (a,b) : ab}
+\,(\mathsf{T}_{\mathrm{seq}})
+\\[1em]
+\dfrac{\vdash (a,b) : ab}
+      {\vdash \mathit{Right}(a,b) : a+ab}
+\,(\mathsf{T}_{+}^{R})
+\end{gathered}
+}_{\text{$a+ab$}}
+&
+\underbrace{
+\begin{gathered}
+\vdash () : \varepsilon
+\,(\mathsf{T}_{\varepsilon})
+\\[1em]
+\dfrac{\vdash () : \varepsilon}
+      {\vdash \mathit{Right}() : b+\varepsilon}
+\,(\mathsf{T}_{+}^{R})
+\end{gathered}
+}_{\text{$b+\varepsilon$}}
+\end{array}
+\]
+
+By $\mathsf{T}_{\mathrm{seq}}$, these derivations combine into the parse tree:
+\begin{equation}
+\label{eq:decomposition-right}
+\begin{gathered}
+\dfrac{
+  \dfrac{\vdash a : a \quad \vdash b : b}
+        {\vdash (a,b) : ab}
+}{
+  \vdash \mathit{Right}(a,b) : a+ab
+}
+\qquad
+\dfrac{\vdash () : \varepsilon}
+      {\vdash \mathit{Right}() : b+\varepsilon}
+\\[1em]
+v_1 =
+\bigl(\mathit{Right}(a,b),\mathit{Right}()\bigr),
+\qquad
+|v_1| = \mathtt{ab}.
+\end{gathered}
+\end{equation}
+
+The second decomposition uses the left alternatives of both subexpressions:
+\[
+\begin{array}{c@{\qquad\qquad}c}
+\underbrace{
+\begin{gathered}
+\dfrac{a \in \Sigma}{\vdash a : a}
+\,(\mathsf{T}_{\mathrm{lit}})
+\\[1em]
+\dfrac{\vdash a : a}
+      {\vdash \mathit{Left}\,a : a+ab}
+\,(\mathsf{T}_{+}^{L})
+\end{gathered}
+}_{\text{$a+ab$}}
+&
+\underbrace{
+\begin{gathered}
+\dfrac{b \in \Sigma}{\vdash b : b}
+\,(\mathsf{T}_{\mathrm{lit}})
+\\[1em]
+\dfrac{\vdash b : b}
+      {\vdash \mathit{Left}\,b : b+\varepsilon}
+\,(\mathsf{T}_{+}^{L})
+\end{gathered}
+}_{\text{$b+\varepsilon$}}
+\end{array}
+\]
+
+By $\mathsf{T}_{\mathrm{seq}}$, these derivations combine into the second parse tree:
+\begin{equation}
+\label{eq:decomposition-left}
+\begin{gathered}
+\dfrac{\vdash a : a}
+      {\vdash \mathit{Left}\,a : a+ab}
+\qquad
+\dfrac{\vdash b : b}
+      {\vdash \mathit{Left}\,b : b+\varepsilon}
+\\[1em]
+v_2 =
+\bigl(\mathit{Left}\,a,\mathit{Left}\,b\bigr),
+\qquad
+|v_2| = \mathtt{ab}.
+\end{gathered}
+\end{equation}
+
+The typing judgments establish
+that both parse trees are valid for the same expression, 
+while flattening confirms that they represent the same word. 
+However, neither the typing judgments 
+nor the flattening function specifies which tree should be selected 
+when multiple valid parses exist. 
+
+A \emph{disambiguation policy} determines this choice.

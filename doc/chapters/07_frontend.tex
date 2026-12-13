@@ -1,0 +1,369 @@
+\chapter{Translation}
+\label{sec:frontend}
+
+The five parsers of Chapters~\ref{sec:derivative-parser}
+and~\ref{sec:partial-derivative-parser} operate on the
+six-constructor \texttt{Regex} of
+Chapter~\ref{sec:regular-expressions}. 
+Real patterns may be more complex, containing shorthand
+character classes, bounded repetition, alternation over ranges,
+or PCRE flags, none of which \texttt{Regex} can represent.
+This chapter introduces \texttt{ExtPat}, 
+an AST that represents a surface syntax that allows
+for richer patterns,
+and shows how pattern strings are first parsed into this \texttt{ExtPat}
+and then translated into the internal \texttt{Regex}.
+
+%
+%
+%
+
+\section{Parsing: String to ExtPat}
+\label{sec:string-to-extpat}
+
+Take the pattern string \verb|[a-c]+\d{2}|. A recursive-descent
+parser turns it into the intermediate tree \texttt{ExtPat},
+as shown in Figure~\ref{fig:frontend-worked-extpat}. 
+Precedence is fixed by the call chain, from loosest to tightest,
+with alternation and concatenation being left-associated
+and postfix quantifiers binding most tightly.
+Concatenation splits the pattern into \texttt{([a-c]+)(\textbackslash d\{2\})}, 
+and the postfix turns them into \texttt{Plus} over a class and a
+bounded repetition of a shorthand:
+\begin{figure}[ht]
+\small
+\centering
+\begin{verbatim}
+Concat [
+    Plus(Any(['a', 'b', 'c'])),
+    Bound(Escape('d'), 2, Some(2))
+]
+\end{verbatim}
+\caption{The \texttt{ExtPat} produced from
+\texttt{[a-c]+{\textbackslash}d\{2\}}.}
+\label{fig:frontend-worked-extpat}
+\end{figure}
+
+%
+%
+%
+
+\section{Translate: ExtPat to Regex}
+\label{sec:extpat-to-regex}
+
+\texttt{translate} turns the \texttt{ExtPat} 
+into the \texttt{Regex} value, consumable by the implemented parsers:
+\begin{itemize}
+  \item \texttt{Any(['a','b','c'])} expands over the working
+        alphabet to a 3-leaf \texttt{Alt} chain.
+  \item \texttt{Plus} is rewritten structurally as
+        \texttt{Seq(r, Star(r))}.
+  \item \texttt{Escape('d')} expands to a 10-leaf
+        \texttt{Alt} chain, with one leaf for each digit.
+  \item \texttt{Concat} appears in two layers and are translated into
+        nested \texttt{Seq} nodes.
+\end{itemize}
+
+The resulting \texttt{Regex} has 54 nodes
+(Figure~\ref{fig:frontend-worked-regex}).
+The two \texttt{[a-c]} expansions, the \texttt{Plus} rewrite,
+the unrolling, and the \texttt{Seq} nodes account for 16.
+The remaining 38 come from the two digit expansions,
+each contributing 10 digit leaves and 9 \texttt{Alt} nodes.
+These are abbreviated here as \texttt{D}:
+\begin{center}
+\texttt{D = Alt(Alt(Alt(Alt(Alt(Alt(Alt(Alt(Alt(0,1),2),3),4),5),6),7),8),9)}
+\end{center}
+
+\begin{figure}[ht]
+\small
+\centering
+\begin{verbatim}
+Seq(
+   Seq(
+      Alt(Alt(a, b), c),
+      Star(Alt(Alt(a, b), c))
+   ),
+   Seq(Seq(Eps, D), D)
+)
+\end{verbatim}
+\caption{The full \texttt{Regex} produced by translating the \texttt{ExtPat}.}
+\label{fig:frontend-worked-regex}
+\end{figure}
+
+%
+%
+%
+\section{The Surface Syntax}
+\label{sec:surface-syntax}
+
+The surface syntax includes several \emph{accepted constructs},
+(Table~\ref{tab:surface-syntax}), 
+which can be translated into the six-constructor core \texttt{Regex} 
+without changing the language they denote. 
+However, real-world patterns can be complex, 
+and some require special considerations during translation to preserve correctness. 
+Rather than trying to support these cases,
+some constructs are explicitly excluded 
+and classified as \emph{rejected constructs} (Table~\ref{tab:surface-rejected}).
+Matching uses \emph{full-string matching}, 
+meaning that the entire input must match, with no search padding or substring search.
+Shorthand and negated classes are interpreted over a fixed
+\emph{98-character working alphabet}, 
+comprising the 95 printable ASCII characters (\verb|0x20|--\verb|0x7E|), 
+tab, newline, and carriage return. 
+Within this alphabet, character classes like \texttt{\textbackslash d} 
+expands to digits \texttt{0}--\texttt{9},
+\texttt{\textbackslash w} to letters, digits, and underscore, 
+and \texttt{\textbackslash s} to space, tab, newline, and carriage return. 
+Patterns may also include \emph{PCRE flags} in a \texttt{/PATTERN/FLAGS} wrapper, 
+such as \texttt{/abc/i}.
+These flags fall into three groups (Table~\ref{tab:flags}).
+\begin{table}[ht]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lll@{}}
+\hline
+Group & Flags & Effect \\
+\hline
+Honoured & \texttt{i}, \texttt{s}
+  & Case-fold literals; dot matches newline \\
+Rejected & \texttt{m}, \texttt{x}
+  & Multiline anchors; insignificant whitespace \\
+Ignored & \texttt{R}, \texttt{A}, \texttt{E}
+  & Search positioning; anchor selection; dollar tuning \\
+       & \texttt{U}, \texttt{H}, \texttt{P}, \texttt{C}, \ldots
+  & Buffer or normalisation selection \\
+\hline
+\end{tabular}
+\caption{PCRE flag groups. \emph{Honoured} flags affect the pattern's
+meaning and are handled by structural rewrites on \texttt{ExtPat}.
+\emph{Rejected} flags are unsupported. \emph{Ignored} flags do not affect the
+denoted language.}
+\label{tab:flags}
+\end{table}
+
+%
+%
+%
+
+\subsection{Accepted Constructs}
+\label{sec:frontend-accepted}
+
+Table~\ref{tab:surface-syntax} summarises the surface syntax
+accepted by the parser extension. 
+The extension represents patterns as \texttt{ExtPat} 
+and translates supported constructs into the internal \texttt{Regex}.
+\begin{table}[ht]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}l l l >{\raggedright\arraybackslash}X@{}}
+\hline
+Surface syntax & \texttt{ExtPat} & Translates to & Note \\
+\hline
+\multicolumn{4}{@{}l}{\textit{Structural}} \\
+\hline
+$\varepsilon$, empty branch of \texttt{a|}/\texttt{(|b)}
+    & \texttt{Eps}, \texttt{Empty} & \texttt{Eps} & \\
+$\emptyset$ & \texttt{Never} & \texttt{Phi} & \\
+literal \texttt{a} & \texttt{Char} & \texttt{Lit('a')}
+    & full Unicode \texttt{char} \\
+\texttt{ab} & \texttt{Concat} & \texttt{Seq(a, b)}
+    & left-folded \\
+\texttt{a|b|c} & \texttt{Or} & \texttt{Alt(Alt(a, b), c)}
+    & left-folded \\
+\texttt{(...)}, \texttt{(?:...)}, \texttt{(?<n>...)}, \texttt{(?P<n>...)}
+    & \texttt{Group}, \texttt{GroupNonMarking} & body
+    & wrapper name dropped \\
+\texttt{\textbackslash n}, \texttt{\textbackslash t}, \texttt{\textbackslash r}
+    & \texttt{Char} & \texttt{Lit(ch)} & \\
+\texttt{\textbackslash xHH} & \texttt{Char} & \texttt{Lit(ch)}
+    & one byte \\
+\texttt{\textbackslash 0} outside a class
+    & \texttt{Char} & \texttt{Lit(ch)} & octal, clamped to 255 \\
+\texttt{\textbackslash 0}--\texttt{\textbackslash 7} inside \texttt{[...]}
+    & class member & \texttt{Any}/\texttt{NoneOf} member
+    & octal, clamped to 255 \\
+\hline
+\multicolumn{4}{@{}l}{\textit{Quantifier}} \\
+\hline
+\texttt{r?} & \texttt{Opt}  & \texttt{Alt(r, Eps)} & \\
+\texttt{r+} & \texttt{Plus} & \texttt{Seq(r, Star(r))} & \\
+\texttt{r*} & \texttt{Star} & \texttt{Star(r)} & \\
+\texttt{r\{m,n\}} & \texttt{Bound}
+    & \texttt{m} copies and \texttt{n-m} optional & \texttt{m,n} $\leq$ 1000 \\
+\texttt{r\{m,\}} & \texttt{Bound}
+    & \texttt{m} copies and a \texttt{Star} & \texttt{m} $\leq$ 1000 \\
+\texttt{r*?}, \texttt{r+?}, \texttt{r??}, \texttt{r\{m,n\}?}
+    & as above & as above & lazy marker dropped \\
+\hline
+\multicolumn{4}{@{}l}{\textit{Class (alphabet expansion)}} \\
+\hline
+\texttt{[abc]}, \texttt{[a-z]} & \texttt{Any}
+    & \texttt{Alt} chain, left-folded & \\
+\texttt{[\textasciicircum abc]} & \texttt{NoneOf}
+    & \texttt{Alt} chain over complement & alphabet minus listed \\
+\texttt{.} & \texttt{Dot} & \texttt{Alt} chain, 98 leaves
+    & 97 under \texttt{/.../} without \texttt{s} \\
+\texttt{\textbackslash d}, \texttt{\textbackslash w}, \texttt{\textbackslash s}
+    & \texttt{Escape} & \texttt{Alt} chain, 10, 63, 4 leaves & \\
+\texttt{\textbackslash D}, \texttt{\textbackslash W}, \texttt{\textbackslash S}
+    & \texttt{Escape} & \texttt{Alt} chain, 88, 35, 94 leaves & \\
+\hline
+\end{tabularx}
+\caption{Surface syntax, grouped by translation
+mechanism, together with the \texttt{ExtPat} each produces and the
+\texttt{Regex} it translates into. Leaf counts refer to the
+98-character alphabet.
+}
+\label{tab:surface-syntax}
+\end{table}
+
+\texttt{ExtPat::Escape} covers \texttt{\textbackslash d},
+\texttt{\textbackslash w}, \texttt{\textbackslash s},
+their capitalised forms, and escaped punctuation such as
+\texttt{\textbackslash .}. 
+Control, hexadecimal, and octal escapes become \texttt{ExtPat::Char}.
+Capitalised shorthands and negated classes denote the working
+alphabet minus the positive set. Literals accept any Unicode \texttt{char} 
+and become \texttt{Regex::Lit}, so \texttt{é} matches itself 
+but \texttt{\textbackslash W} cannot.
+Shorthands expand over the working alphabet, 
+including inline within character classes, 
+but cannot serve as range endpoints.
+The dot as a construct expands over the alphabet,
+excluding newline unless \texttt{s} is set. 
+
+%
+%
+%
+
+\subsection{Rejected Constructs}
+\label{sec:frontend-rejected}
+
+Table~\ref{tab:surface-rejected} lists the rejected constructs.
+These include non-regular constructs, 
+such as backreferences and lookarounds, 
+as well as anchors and POSIX classes, which are out of scope in this work.
+\begin{table}[ht]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X
+                               >{\raggedright\arraybackslash}X
+                               >{\raggedright\arraybackslash}X@{}}
+\hline
+Construct & Example & Reason \\
+\hline
+\multicolumn{3}{@{}l}{\textit{Rejected at parse}} \\
+\hline
+backreference & \texttt{(a)\textbackslash 1}, \texttt{(?P=n)}, \texttt{\textbackslash 1}--\texttt{\textbackslash 9}
+    & not regular, no \texttt{ExtPat} \\
+lookaround & \texttt{(?=}, \texttt{(?!}, \texttt{(?<=}, \texttt{(?<!}
+    & not regular, no \texttt{ExtPat} \\
+POSIX class & \texttt{[[:alpha:]]}
+    & regular, but not implemented \\
+\hline
+\multicolumn{3}{@{}l}{\textit{Rejected at translation}} \\
+\hline
+anchor & \texttt{\textasciicircum}, \texttt{\textdollar}
+    & position-dependent \\
+word boundary & \texttt{\textbackslash b}, \texttt{\textbackslash B}
+    & position-dependent \\
+bound above 1000 & \texttt{a\{1001\}}
+    & unrolling prohibitive \\
+\hline
+\multicolumn{3}{@{}l}{\textit{Rejected at flag check}} \\
+\hline
+flag \texttt{m} & \texttt{/abc/m}
+    & anchors unsupported \\
+flag \texttt{x} & \texttt{/a b/x}
+    & whitespace handling not implemented \\
+\hline
+\end{tabularx}
+\caption{Surface forms the parser refuses, grouped by the stage at
+which refusal happens.}
+\label{tab:surface-rejected}
+\end{table}
+
+%
+%
+%
+
+\section{Translation Sizes}
+\label{sec:frontend-sizes}
+
+The example in Figure~\ref{fig:frontend-worked-regex} 
+showed its translation into 54 nodes. 
+A class with $n$ members expands to $n$ literals 
+and $n-1$ \texttt{Alt} nodes ($2n-1$ nodes total).
+Negated classes are complemented against the 98-character working alphabet. 
+Table~\ref{tab:alphabet-expansion-sizes} summarises the resulting sizes.
+\begin{table}[ht]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrr@{}}
+\hline
+Pattern & Members & \texttt{Alt} nodes & Total nodes \\
+\hline
+\texttt{\textbackslash d} & 10 & 9 & 19 \\
+\texttt{\textbackslash D} & 88 & 87 & 175 \\
+\texttt{\textbackslash w} & 63 & 62 & 125 \\
+\texttt{\textbackslash W} & 35 & 34 & 69 \\
+\texttt{\textbackslash s} & 4 & 3 & 7 \\
+\texttt{\textbackslash S} & 94 & 93 & 187 \\
+\hline
+\texttt{[\textasciicircum a]} & 97 & 96 & 193 \\
+\texttt{.} & 98 & 97 & 195 \\
+\hline
+\end{tabular}
+\caption{Node counts for alphabet expansion over the 98-character
+working alphabet.}
+\label{tab:alphabet-expansion-sizes}
+\end{table}
+
+Translation size depends on both structural and alphabet expansion, 
+as shown in Table~\ref{tab:translation-sizes}. 
+Repetition increases the size by cloning the expression, 
+while case folding replaces each letter with an \texttt{Alt} 
+between its uppercase and lowercase forms,
+adding two nodes per letter. 
+\begin{table}[ht]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lr@{\hspace{6em}}lr@{}}
+\hline
+\multicolumn{2}{c}{\textit{Structural expansion only}}
+& \multicolumn{2}{c}{\textit{Including alphabet expansion}} \\
+\hline
+Pattern & Nodes & Pattern & Nodes \\
+\hline
+\texttt{a*}         &   2 & \texttt{\textbackslash d+}       &  40 \\
+\texttt{/a/i}       &   3 & \texttt{[a-z]}                   &  51 \\
+\texttt{a+}         &   4 & \texttt{\textbackslash d\{2,\}}  &  62 \\
+\texttt{abc}        &   5 & \texttt{\textbackslash d\{2,4\}} &  87 \\
+\texttt{a\{2\}}     &   5 & \texttt{[a-z]+}                  & 104 \\
+\texttt{a\{2,\}}    &   8 & \texttt{\textbackslash w+}       & 252 \\
+\texttt{a\{2,4\}}   &  15 & \texttt{\textbackslash S+}       & 376 \\
+\hline
+\end{tabular}
+\caption{Node counts after translating example patterns into \texttt{Regex}.}
+\label{tab:translation-sizes}
+\end{table}
+
+\phantomsection\label{sec:frontend-bounds}
+Bounds are also a source of growth. \texttt{Regex} has no
+representation for \texttt{ExtPat::Bound}, so \texttt{r\{m,n\}}
+becomes $m$ exact copies plus $n-m$ optional ones, and
+\texttt{r\{m,\}} becomes $m$ copies plus a \texttt{Star}. Both clone
+the body, so size grows with the bound.
+To prevent excessive unrolling and recursion, 
+bounded repetitions with either bound above 1{,}000 are rejected. 
+Dataset preparation also caps translated patterns at 20{,}000 \texttt{Regex} nodes
+and an estimated nesting depth of 2{,}000, 
+since nested bounds and character classes can compound in size. 
+These limits were set during evaluation.

@@ -1,0 +1,167 @@
+\chapter{Introduction}
+
+\section{Motivation}
+\label{sec:motivation}
+
+Regular expressions are a fundamental formalism for describing regular languages 
+and are among the most widely used abstractions in computer science. 
+They underpin applications including lexical analysis, 
+input validation, log processing, search tools, and network security. 
+Across these applications, the problem is regular expression matching. 
+Given a regular expression \texttt{(a|ab)*} and an input string \texttt{"aba"}, 
+determine whether the string belongs to the language denoted by the expression. 
+This is the \emph{membership problem}.
+
+For many applications, this Boolean answer is enough, 
+such as when an input validator only needs to accept or reject a password or URL.
+Other applications require more information. 
+A lexer, for example, must determine how the input decomposes into tokens, 
+while capturing groups require identifying 
+which parts of the input correspond to parts of the expression. 
+In these cases, determining whether an input 
+is a \emph{match} or a \emph{non-match} is not enough.
+The \emph{structure} of the match must also be recovered.
+
+Efficiently solving these problems remains an active research area.
+The choice of algorithm influences performance and memory consumption.
+Once matching becomes parsing, 
+the way in which the parse tree is recovered also raises the question
+of how to resolve ambiguity when multiple valid parses exist.
+
+Existing approaches include backtracking and finite-automata-based techniques, 
+such as nondeterministic (NFA) and deterministic (DFA) automata. 
+These approaches have different trade-offs in implementation complexity, 
+memory consumption, and worst-case performance. 
+Backtracking engines are flexible and widely used, 
+but may exhibit exponential running time on constructed inputs, 
+leading to regular expression denial-of-service (ReDoS) vulnerabilities~\citep{cox2007}.
+Automata-based approaches provide stronger worst-case guarantees 
+but may require preprocessing or suffer from state-space explosion.
+
+Regular expressions can also be processed using derivative-based algorithms, 
+which transform the expression as input symbols are consumed. 
+Brzozowski introduced regular expression derivatives 
+as a way of transforming a regular expression 
+after consuming an input symbol~\citep{brzozowski1964}. 
+Antimirov later introduced partial derivatives, 
+which represent sets of residual expressions and are closely related 
+to nondeterministic automata~\citep{antimirov1996}.
+Each derivative represents the language remaining after an input symbol has been consumed.
+This relationship between an expression and its successive residuals
+provides an elegant foundation for regular expression matching and, 
+with suitable extensions, structured parsing.
+
+However, derivative-based techniques are not commonly used 
+in practical regular expression tooling. 
+This work explores their implementation 
+and practical application to regular expression parsing, 
+moving ``From Theory to Tools''.
+
+%
+%
+%
+
+\clearpage
+\section{Problem Statement}
+\label{sec:problem-statement}
+
+The work of ~\citep{sulzmannlu2014} developed a derivative-based algorithm 
+for POSIX regular expression parsing. 
+They also describe an optimized bit-coded variant 
+that represents parse information as a compact bit sequence,
+which can be decoded after a successful match 
+rather than maintaining an explicit parse tree throughout the computation. 
+In an earlier work, \citep{sulzmannlu2012} 
+also studied partial derivatives in the context 
+of regular expression submatching. 
+While submatching is not the focus of this thesis, 
+their work provides relevant background 
+for implementing partial-derivative-based parsers. 
+The authors primarily studied these constructions 
+in functional programming settings, 
+with less emphasis on practical considerations 
+such as execution time and memory consumption.
+Haskell implementations of the relevant constructions are also presented
+in Sulzmann's \emph{Programming Paradigms} teaching material
+\citep{sulzmann_slides}.
+
+This thesis examines the practical aspects of derivative-based parsing
+by implementing derivative-based and partial-derivative-based parsers,
+including their bit-coded variants, in Rust. 
+Rust's fine-grained control over memory allocation and data representation 
+makes it suitable for evaluating their execution time and memory consumption.
+
+%
+%
+%
+
+\section{Contributions}
+\label{sec:contributions}
+
+The thesis implements ~\citep{sulzmannlu2014}'s derivative-based 
+and uses \citep{sulzmannlu2012}'s partial-derivative-based 
+parsing constructions in Rust, including their direct and bit-coded variants.
+The implementations are based on the theory described in the
+literature and the Haskell reference.
+The derivative-based parsing function is further
+implemented in recursive and iterative forms, 
+which are evaluated as separate candidates.
+
+The five parser candidates are evaluated 
+in terms of execution time and memory consumption using two datasets. 
+The first is the \emph{S2Elab} dataset \citep{s2elab-regexeval-dataset}, 
+containing real-world regular expression patterns. 
+The second is the \emph{Synthetic Stress Set}, 
+developed for this evaluation,
+with patterns designed to stress-test the parsers.
+
+%
+%
+%
+
+\section{Outline}
+\label{sec:thesis-outline}
+
+The chapters present the theoretical concepts alongside their Rust implementations.
+
+\begin{itemize}
+  \item \textbf{Regular Expressions \ref{sec:regular-expressions}}:
+        Introduces regular expression syntax and semantics, together with
+        their Rust representation. This is the \texttt{Regex} struct,
+        defined by six constructors.
+
+  \item \textbf{Derivatives and Partial Derivatives \ref{sec:derivatives}}:
+        Covers Brzozowski's derivatives and Antimirov's partial derivatives,
+        which transform the expression as each input symbol is consumed.
+
+  \item \textbf{Matching and Parsing \ref{sec:matching-vs-parsing}}:
+        Distinguishes matching from parsing, showing the ambiguity that arises 
+        when multiple valid parse trees exist and the need for
+        disambiguation policies.
+
+  \item \textbf{Derivative-Based Parser \ref{sec:derivative-parser}}:
+        Presents the derivative-based parsing approach and its direct and
+        bit-coded Rust implementations, both returning POSIX parse trees.
+
+  \item \textbf{Partial-Derivative-Based Parser
+        \ref{sec:partial-derivative-parser}}:
+        Presents the partial-derivative approach and its corresponding
+        implementations, both returning Non-POSIX parse trees.
+
+  \item \textbf{Translation \ref{sec:frontend}}:
+        Explains how a regular expression string is first parsed by the
+        extended parser into an \texttt{ExtPat} struct, 
+        and how supported constructs are then translated 
+        into the internal \texttt{Regex} struct, 
+        while rejecting unsupported constructs.
+
+  \item \textbf{Evaluation \ref{sec:evaluation}}:
+        Evaluates the five parser candidates in terms of execution time,
+        memory consumption, and translation cost, and
+        agreement on match decisions and parse-tree shape.
+
+  \item \textbf{Related Work and Conclusion \ref{sec:related}}:
+        Positions the work against related approaches, summarizes the
+        findings and their implications, and outlines directions for
+        future work.
+\end{itemize}

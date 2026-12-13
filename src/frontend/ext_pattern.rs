@@ -1,0 +1,154 @@
+//! src/frontend/ext_pattern.rs
+//!
+//! Surface-syntax pattern AST.
+//! Parsed from a pattern string by `parse_ext_pattern`.
+//! Lowered to `Regex` by `translate`.
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtPat {
+    /// Missing branch, e.g. the empty side of `a|` or `(|b)`.
+    Empty,
+    /// `ε`.
+    Eps,
+    /// `∅`.
+    Never,
+    /// `( ... )`.
+    Group(Box<ExtPat>),
+    /// `(?: ... )`.
+    GroupNonMarking(Box<ExtPat>),
+    /// `a|b|c`.
+    Or(Vec<ExtPat>),
+    /// `abc`.
+    Concat(Vec<ExtPat>),
+    /// `r?` (including `r??`; laziness is discarded).
+    Opt(Box<ExtPat>),
+    /// `r+` (including `r+?`).
+    Plus(Box<ExtPat>),
+    /// `r*` (including `r*?`).
+    Star(Box<ExtPat>),
+    /// `r{lo,hi}`, `r{lo,}`, `r{lo}` (including a trailing `?`).
+    Bound(Box<ExtPat>, u32, Option<u32>),
+    /// `^`.
+    Carat,
+    /// `$`.
+    Dollar,
+    /// `.`.
+    Dot,
+    /// `[ ... ]`, with shorthands and ranges already expanded.
+    Any(Vec<char>),
+    /// `[^ ... ]`.
+    NoneOf(Vec<char>),
+    /// `\c` for a shorthand (`d`/`D`/`w`/`W`/`s`/`S`) or an escaped literal.
+    Escape(char),
+    /// An ordinary literal character.
+    Char(char),
+    /// `\b` (`true`) / `\B` (`false`). `translate` rejects these.
+    WordBoundary(bool),
+}
+
+/// Case-fold an `ExtPat`: every literal letter becomes an `Any` of both cases.
+pub fn case_fold(ep: &ExtPat) -> ExtPat {
+    match ep {
+        ExtPat::Empty => ExtPat::Empty,
+        ExtPat::Eps => ExtPat::Eps,
+        ExtPat::Never => ExtPat::Never,
+        ExtPat::Group(inner) => ExtPat::Group(Box::new(case_fold(inner))),
+        ExtPat::GroupNonMarking(inner) => ExtPat::GroupNonMarking(Box::new(case_fold(inner))),
+        ExtPat::Or(alts) => ExtPat::Or(alts.iter().map(case_fold).collect()),
+        ExtPat::Concat(parts) => ExtPat::Concat(parts.iter().map(case_fold).collect()),
+        ExtPat::Opt(inner) => ExtPat::Opt(Box::new(case_fold(inner))),
+        ExtPat::Plus(inner) => ExtPat::Plus(Box::new(case_fold(inner))),
+        ExtPat::Star(inner) => ExtPat::Star(Box::new(case_fold(inner))),
+        ExtPat::Bound(inner, lo, hi) => ExtPat::Bound(Box::new(case_fold(inner)), *lo, *hi),
+        ExtPat::Carat => ExtPat::Carat,
+        ExtPat::Dollar => ExtPat::Dollar,
+        ExtPat::Dot => ExtPat::Dot,
+        ExtPat::Any(cs) => ExtPat::Any(both_cases(cs)),
+        ExtPat::NoneOf(cs) => ExtPat::NoneOf(both_cases(cs)),
+        ExtPat::Escape(c) => ExtPat::Escape(*c),
+        ExtPat::WordBoundary(b) => ExtPat::WordBoundary(*b),
+        ExtPat::Char(c) => {
+            let (lo, up) = (c.to_ascii_lowercase(), c.to_ascii_uppercase());
+            if lo != up {
+                ExtPat::Any(vec![lo, up])
+            } else {
+                ExtPat::Char(*c)
+            }
+        }
+    }
+}
+
+/// Rewrite every `Dot` into `NoneOf(['\n'])`: without the dotall (`s`)
+/// flag, PCRE's `.` excludes `\n`.
+///
+/// `translate` always lowers `Dot` to the full alphabet including `\n`,
+/// with no flag awareness, so this is where the `s` flag's absence is
+/// honoured -- applied before `translate` by the PCRE-flag-aware entry
+/// points, the same way `case_fold` is where the `i` flag is honoured.
+pub fn strip_dot_newline(ep: &ExtPat) -> ExtPat {
+    match ep {
+        ExtPat::Empty => ExtPat::Empty,
+        ExtPat::Eps => ExtPat::Eps,
+        ExtPat::Never => ExtPat::Never,
+        ExtPat::Group(inner) => ExtPat::Group(Box::new(strip_dot_newline(inner))),
+        ExtPat::GroupNonMarking(inner) => ExtPat::GroupNonMarking(Box::new(strip_dot_newline(inner))),
+        ExtPat::Or(alts) => ExtPat::Or(alts.iter().map(strip_dot_newline).collect()),
+        ExtPat::Concat(parts) => ExtPat::Concat(parts.iter().map(strip_dot_newline).collect()),
+        ExtPat::Opt(inner) => ExtPat::Opt(Box::new(strip_dot_newline(inner))),
+        ExtPat::Plus(inner) => ExtPat::Plus(Box::new(strip_dot_newline(inner))),
+        ExtPat::Star(inner) => ExtPat::Star(Box::new(strip_dot_newline(inner))),
+        ExtPat::Bound(inner, lo, hi) => ExtPat::Bound(Box::new(strip_dot_newline(inner)), *lo, *hi),
+        ExtPat::Carat => ExtPat::Carat,
+        ExtPat::Dollar => ExtPat::Dollar,
+        ExtPat::Dot => ExtPat::NoneOf(vec!['\n']),
+        ExtPat::Any(cs) => ExtPat::Any(cs.clone()),
+        ExtPat::NoneOf(cs) => ExtPat::NoneOf(cs.clone()),
+        ExtPat::Escape(c) => ExtPat::Escape(*c),
+        ExtPat::WordBoundary(b) => ExtPat::WordBoundary(*b),
+        ExtPat::Char(c) => ExtPat::Char(*c),
+    }
+}
+
+fn both_cases(cs: &[char]) -> Vec<char> {
+    let mut v = Vec::with_capacity(cs.len() * 2);
+    for &c in cs {
+        v.push(c.to_ascii_lowercase());
+        v.push(c.to_ascii_uppercase());
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_fold_letter_becomes_any_both_cases() {
+        assert_eq!(case_fold(&ExtPat::Char('a')), ExtPat::Any(vec!['a', 'A']));
+        assert_eq!(case_fold(&ExtPat::Char('Z')), ExtPat::Any(vec!['z', 'Z']));
+    }
+
+    #[test]
+    fn case_fold_digit_is_unchanged() {
+        assert_eq!(case_fold(&ExtPat::Char('5')), ExtPat::Char('5'));
+    }
+
+    #[test]
+    fn case_fold_escape_shorthand_passes_through() {
+        assert_eq!(case_fold(&ExtPat::Escape('d')), ExtPat::Escape('d'));
+    }
+
+    #[test]
+    fn case_fold_recurses_into_concat() {
+        let ep = ExtPat::Concat(vec![ExtPat::Char('a'), ExtPat::Char('b')]);
+        assert_eq!(
+            case_fold(&ep),
+            ExtPat::Concat(vec![ExtPat::Any(vec!['a', 'A']), ExtPat::Any(vec!['b', 'B'])])
+        );
+    }
+
+    #[test]
+    fn case_fold_any_class_gets_both_cases() {
+        assert_eq!(case_fold(&ExtPat::Any(vec!['a', 'b'])), ExtPat::Any(vec!['a', 'A', 'b', 'B']));
+    }
+}
